@@ -552,8 +552,10 @@ public partial class ProfileProcedures : IProfileProcedures
                     {
                         case StorageType.LocalStorage:
                             file.FullPath = filePath;
-                            if (await _storageService.GetAsync<LocalFileInfo>(file.Hash) is not { } localFile ||
-                                !File.Exists(localFile.FullPath))
+                            // The stored path may still exist but hold other content by now (e.g. Java updated
+                            // in place), so only the path that was just hashed can be trusted.
+                            var storedFile = await _storageService.GetAsync<LocalFileInfo>(file.Hash);
+                            if (storedFile?.FullPath != filePath)
                                 await _storageService.SetAsync(file.Hash, file);
 
                             break;
