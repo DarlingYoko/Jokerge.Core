@@ -15,6 +15,13 @@ public class ProfileReadDto
     public string Description { get; set; }
     public string GameVersion { get; set; }
     public string LaunchVersion { get; set; }
+
+    /// <summary>Chosen loader version; differs from the installed one until the client is downloaded.</summary>
+    public string? LoaderVersion { get; set; }
+
+    /// <summary>Chosen Java name; null means the game's default.</summary>
+    public string? JavaName { get; set; }
+
     public string IconBase64 { get; set; }
     public string Background { get; set; }
     public bool IsEnabled { get; set; }

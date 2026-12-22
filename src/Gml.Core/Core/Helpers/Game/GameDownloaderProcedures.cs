@@ -26,6 +26,7 @@ public class GameDownloaderProcedures : IGameDownloaderProcedures
     private readonly IBugTrackerProcedures _bugTracker;
     private readonly ConcurrentDictionary<string, string> _fileHashCache = new();
     private readonly GameDownloader _gameLoader;
+    private readonly CustomJavaStorage _customJava;
     private readonly ILauncherInfo _launcherInfo;
     private readonly IGameProfile _profile;
     private readonly IStorageService _storageService;
@@ -39,6 +40,7 @@ public class GameDownloaderProcedures : IGameDownloaderProcedures
         IBugTrackerProcedures bugTracker)
     {
         _launcherInfo = launcherInfo;
+        _customJava = new CustomJavaStorage(launcherInfo.InstallationDirectory);
         _storageService = storageService;
         _profile = profile;
         _bugTracker = bugTracker;
@@ -82,6 +84,7 @@ public class GameDownloaderProcedures : IGameDownloaderProcedures
             SearchOption.AllDirectories));
         directoryFiles.AddRange(Directory.GetFiles(Path.Combine(anyLauncher.MinecraftPath.BasePath), "*.*",
             SearchOption.AllDirectories));
+        directoryFiles.AddRange(_customJava.GetFiles(_profile.LaunchJavaName));
 
         AddNatives(anyLauncher, directoryFiles);
 
@@ -219,6 +222,7 @@ public class GameDownloaderProcedures : IGameDownloaderProcedures
 
         // add runtime (Java)
         systemFiles.AddRange(Directory.GetFiles(runtimeFolder, "*.*", SearchOption.AllDirectories));
+        systemFiles.AddRange(_customJava.GetFiles(_profile.LaunchJavaName, launcher.RulesContext.OS));
 
         // add client
         systemFiles.AddRange(

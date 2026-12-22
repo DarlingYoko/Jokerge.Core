@@ -44,6 +44,7 @@ public class GameDownloader
     private readonly Subject<Exception> _exception = new();
     private readonly SyncProgress<InstallerProgressChangedEventArgs> _fileProgress;
     private readonly ReplaySubject<double> _fullPercentages = new(2);
+    private readonly CustomJavaStorage _customJava;
     private readonly HttpClient _httpClient;
     private readonly ILauncherInfo _launcherInfo;
 
@@ -75,6 +76,7 @@ public class GameDownloader
 
         _profile = profile;
         _launcherInfo = launcherInfo;
+        _customJava = new CustomJavaStorage(launcherInfo.InstallationDirectory);
         _notifications = notifications;
         _httpClient = httpClient;
         _systemProcedures = launcherInfo.Settings.SystemProcedures;
@@ -152,7 +154,53 @@ public class GameDownloader
         await CheckBuildJava();
         OnStep();
 
-        return await _downloadMethods[loader](version, launchVersion, _cancellationTokenSource.Token);
+        var installedVersion =
+            await _downloadMethods[loader](version, launchVersion, _cancellationTokenSource.Token);
+
+        if (_bootstrapProgram is not null && MojangJava.IsMojangName(_bootstrapProgram.Name))
+            await InstallJava(_bootstrapProgram.Name, _cancellationTokenSource.Token);
+
+        return installedVersion;
+    }
+
+    private async Task InstallJava(string javaName, CancellationToken cancellationToken)
+    {
+        var isInstalled = false;
+
+        foreach (var launcher in _launchers.Values)
+        {
+            var platform = $"{launcher.RulesContext.OS.Name}, arch: {launcher.RulesContext.OS.Arch}";
+            _loadLog.OnNext($"Downloading {javaName}: {platform}");
+
+            try
+            {
+                if (await JavaRuntimeInstaller.InstallAsync(launcher, _httpClient, javaName, _fileProgress,
+                        _byteProgress, cancellationToken))
+                    isInstalled = true;
+                else
+                    _loadLog.OnNext($"{javaName} is not available for {platform}, the default Java is used");
+            }
+            catch (Exception exception) when (exception is KeyNotFoundException or HttpRequestException)
+            {
+                _exception.OnNext(exception);
+                _loadLog.OnNext($"{javaName} was not installed for {platform}, the default Java is used");
+            }
+        }
+
+        if (!isInstalled) throw new InvalidOperationException($"Не удалось установить Java {javaName}");
+    }
+
+    /// <summary>
+    ///     Path of the profile's Java for the launcher's platform; null (the game's default) when it is
+    ///     not chosen or has no build for that platform.
+    /// </summary>
+    private string? FindJavaPath(MinecraftLauncher launcher)
+    {
+        if (string.IsNullOrEmpty(_profile.LaunchJavaName)) return null;
+
+        return MojangJava.IsMojangName(_profile.LaunchJavaName)
+            ? JavaRuntimeInstaller.FindBinary(launcher, _profile.LaunchJavaName)
+            : _customJava.FindBinary(_profile.LaunchJavaName, launcher.RulesContext.OS);
     }
 
     private void OnStep()
@@ -174,7 +222,6 @@ public class GameDownloader
             {
                 if (_bootstrapProgram is not null && installVersion is null)
                     installVersion = await launcher.GetVersionAsync(version, cancellationToken).AsTask();
-                // installVersion.ChangeJavaVersion(new JavaVersion(_bootstrapProgram.Name, _bootstrapProgram.MajorVersion));
                 installVersion ??= new MinecraftVersion(version);
 
                 _loadLog.OnNext($"Downloading: {launcher.RulesContext.OS.Name}, arch: {launcher.RulesContext.OS.Arch}");
@@ -211,33 +258,20 @@ public class GameDownloader
     {
         _loadLog.OnNext("Load starting...");
         var loadVersion = string.Empty;
-        ForgeVersion? bestVersion = default;
-        ForgeVersion[]? forgeVersions = default;
-        JavaVersion? javaVersion = default;
+        var forgeVersions = (await new ForgeInstaller(AnyLauncher).GetForgeVersions(version))
+            .OrderByDescending(c => c.IsRecommendedVersion)
+            .ThenByDescending(c => c.IsLatestVersion)
+            .ToArray();
+        var versionMapper = new ForgeInstallerVersionMapper();
+        var bestVersion = LoaderVersionSelector.Select(forgeVersions, launchVersion, version,
+            c => c.ForgeVersionName, _ => true,
+            c => versionMapper.CreateInstaller(c).VersionName);
 
         foreach (var launcher in _launchers.Values)
             try
             {
                 _loadLog.OnNext($"Downloading: {launcher.RulesContext.OS.Name}, arch: {launcher.RulesContext.OS.Arch}");
                 var forge = new ForgeInstaller(launcher);
-
-                forgeVersions ??= (await forge.GetForgeVersions(version)).ToArray();
-
-                bestVersion ??=
-                    forgeVersions.FirstOrDefault(v => v.ForgeVersionName == launchVersion) ??
-                    forgeVersions.FirstOrDefault(v => v.IsRecommendedVersion) ??
-                    forgeVersions.FirstOrDefault(v => v.IsLatestVersion) ??
-                    forgeVersions.FirstOrDefault();
-
-                if (bestVersion is null)
-                {
-                    await _notifications.SendMessage("Ошибка", "Не удалось определить версию для загрузки",
-                        NotificationType.Error);
-                    throw new InvalidOperationException("Cannot find any version");
-                }
-
-                if (javaVersion is null && _bootstrapProgram is not null)
-                    javaVersion = new JavaVersion(_bootstrapProgram.Name, _bootstrapProgram.MajorVersion.ToString());
 
                 loadVersion = await forge.Install(bestVersion, new ForgeInstallOptions
                 {
@@ -246,7 +280,6 @@ public class GameDownloader
                     FileProgress = _fileProgress,
                     JavaPath = _buildJavaPath,
                     CancellationToken = cancellationToken
-                    // JavaVersion = javaVersion
                 });
                 // var process = await launcher.CreateProcessAsync(loadVersion, new MLaunchOption()).AsTask();
             }
@@ -284,32 +317,16 @@ public class GameDownloader
     {
         _loadLog.OnNext("Load starting...");
         var loadVersion = string.Empty;
-        NeoForgeVersion? bestVersion = default;
-        NeoForgeVersion[]? forgeVersions = default;
-        JavaVersion? javaVersion = default;
+        var forgeVersions = (await new NeoForgeInstaller(AnyLauncher).GetForgeVersions(version)).ToArray();
+        var versionMapper = new NeoForgeInstallerVersionMapper();
+        var bestVersion = LoaderVersionSelector.Select(forgeVersions, launchVersion, version,
+            c => c.VersionName, _ => true, c => versionMapper.CreateInstaller(c).VersionName);
 
         foreach (var launcher in _launchers.Values)
             try
             {
                 _loadLog.OnNext($"Downloading: {launcher.RulesContext.OS.Name}, arch: {launcher.RulesContext.OS.Arch}");
                 var forge = new NeoForgeInstaller(launcher);
-
-                forgeVersions ??= (await forge.GetForgeVersions(version)).ToArray();
-
-                bestVersion ??=
-                    forgeVersions.FirstOrDefault(v => v.VersionName == launchVersion) ??
-                    forgeVersions.FirstOrDefault();
-
-                if (bestVersion is null)
-                {
-                    await _notifications.SendMessage("Ошибка", "Не удалось определить версию для загрузки",
-                        NotificationType.Error);
-                    throw new InvalidOperationException("Cannot find any version");
-                }
-
-
-                if (javaVersion is null && _bootstrapProgram is not null)
-                    javaVersion = new JavaVersion(_bootstrapProgram.Name, _bootstrapProgram.MajorVersion.ToString());
 
                 loadVersion = await forge.Install(bestVersion, new NeoForgeInstallOptions
                 {
@@ -318,7 +335,6 @@ public class GameDownloader
                     FileProgress = _fileProgress,
                     JavaPath = _buildJavaPath,
                     CancellationToken = cancellationToken
-                    // JavaVersion = javaVersion
                 });
 
                 var process = await launcher.CreateProcessAsync(loadVersion, new MLaunchOption()).AsTask();
@@ -357,38 +373,21 @@ public class GameDownloader
     {
         var versionName = string.Empty;
         var fabricLoader = new FabricInstaller(_httpClient);
-        FabricLoader? fabricVersion = default;
-        JavaVersion? javaVersion = default;
-        IVersion? downloadVersion = default;
+        var loaderVersion = LoaderVersionSelector.Select(await fabricLoader.GetLoaders(version), launchVersion, version,
+            c => c.Version, c => c.Stable);
 
         foreach (var launcher in _launchers.Values)
             try
             {
                 _loadLog.OnNext($"Downloading: {launcher.RulesContext.OS.Name}, arch: {launcher.RulesContext.OS.Arch}");
 
-                if (launcher.Versions?.FirstOrDefault(c => c.Name == launchVersion) is { } hasVersion)
-                {
-                    versionName = launchVersion;
-                    await launcher.InstallAndBuildProcessAsync(hasVersion.Name, new MLaunchOption(), _fileProgress,
-                        _byteProgress, cancellationToken);
-                    continue;
-                }
-
-                if (fabricVersion is null)
-                {
-                    var versionLoaders = await fabricLoader.GetLoaders(version);
-                    fabricVersion = versionLoaders.First(c => c.Version == launchVersion);
-                }
-
-                versionName = await fabricLoader.Install(version, fabricVersion.Version!, launcher.MinecraftPath);
-                downloadVersion ??= await launcher.GetVersionAsync(versionName, cancellationToken);
-
-                if (javaVersion is null && _bootstrapProgram is not null)
-                    javaVersion = new JavaVersion(_bootstrapProgram.Name, _bootstrapProgram.MajorVersion.ToString());
-                // downloadVersion.ChangeJavaVersion(javaVersion);
-                // downloadVersion.ParentVersion?.ChangeJavaVersion(javaVersion);
-                await launcher.InstallAndBuildProcessAsync(versionName, new MLaunchOption(), _fileProgress,
+                var installedName =
+                    await fabricLoader.Install(version, loaderVersion.Version!, launcher.MinecraftPath);
+                await launcher.InstallAndBuildProcessAsync(installedName, new MLaunchOption(), _fileProgress,
                     _byteProgress, cancellationToken);
+
+                // Only a complete install counts; otherwise the profile would switch to missing files.
+                versionName = installedName;
             }
             catch (Exception exception) when (exception is DirectoryNotFoundException or ZipException
                                                   or KeyNotFoundException)
@@ -424,38 +423,21 @@ public class GameDownloader
     {
         var versionName = string.Empty;
         var quiltInstaller = new QuiltInstaller(_httpClient);
-        QuiltLoader? fabricVersion = default;
-        JavaVersion? javaVersion = default;
-        IVersion? downloadVersion = default;
+        var loaderVersion = LoaderVersionSelector.Select(await quiltInstaller.GetLoaders(version), launchVersion, version,
+            c => c.Version, c => c.Stable);
 
         foreach (var launcher in _launchers.Values)
             try
             {
                 _loadLog.OnNext($"Downloading: {launcher.RulesContext.OS.Name}, arch: {launcher.RulesContext.OS.Arch}");
 
-                if (launcher.Versions?.FirstOrDefault(c => c.Name == launchVersion) is { } hasVersion)
-                {
-                    versionName = launchVersion;
-                    await launcher.InstallAndBuildProcessAsync(hasVersion.Name, new MLaunchOption(), _fileProgress,
-                        _byteProgress, cancellationToken);
-                    continue;
-                }
-
-                if (fabricVersion is null)
-                {
-                    var versionLoaders = await quiltInstaller.GetLoaders(version);
-                    fabricVersion = versionLoaders.First(c => c.Version == launchVersion);
-                }
-
-                versionName = await quiltInstaller.Install(version, fabricVersion.Version!, launcher.MinecraftPath);
-                downloadVersion ??= await launcher.GetVersionAsync(versionName, cancellationToken);
-
-                if (javaVersion is null && _bootstrapProgram is not null)
-                    javaVersion = new JavaVersion(_bootstrapProgram.Name, _bootstrapProgram.MajorVersion.ToString());
-                // downloadVersion.ChangeJavaVersion(javaVersion);
-                // downloadVersion.ParentVersion?.ChangeJavaVersion(javaVersion);
-                await launcher.InstallAndBuildProcessAsync(versionName, new MLaunchOption(), _fileProgress,
+                var installedName =
+                    await quiltInstaller.Install(version, loaderVersion.Version!, launcher.MinecraftPath);
+                await launcher.InstallAndBuildProcessAsync(installedName, new MLaunchOption(), _fileProgress,
                     _byteProgress, cancellationToken);
+
+                // Only a complete install counts; otherwise the profile would switch to missing files.
+                versionName = installedName;
             }
             catch (Exception exception) when (exception is DirectoryNotFoundException or ZipException
                                                   or KeyNotFoundException)
@@ -490,7 +472,6 @@ public class GameDownloader
         CancellationToken cancellationToken)
     {
         var versionName = string.Empty;
-        JavaVersion? javaVersion = default;
         IVersion? downloadVersion = default;
         var liteLoader = new LiteLoaderInstaller(_httpClient);
         var liteLoaderVersions = await liteLoader.GetAllLiteLoaders();
@@ -514,10 +495,6 @@ public class GameDownloader
 
                 downloadVersion ??= await launcher.GetVersionAsync(versionName, cancellationToken);
 
-                if (javaVersion is null && _bootstrapProgram is not null)
-                    javaVersion = new JavaVersion(_bootstrapProgram.Name, _bootstrapProgram.MajorVersion.ToString());
-                // downloadVersion.ChangeJavaVersion(javaVersion);
-                // downloadVersion.ParentVersion?.ChangeJavaVersion(javaVersion);
                 await launcher.InstallAndBuildProcessAsync(versionName, new MLaunchOption(), _fileProgress,
                     _byteProgress, cancellationToken);
             }
@@ -633,6 +610,7 @@ public class GameDownloader
 
         return await launcher.BuildProcessAsync(_profile.LaunchVersion, new MLaunchOption
         {
+            JavaPath = FindJavaPath(launcher),
             MinimumRamMb = startupOptions.MinimumRamMb,
             MaximumRamMb = startupOptions.MaximumRamMb,
             FullScreen = startupOptions.FullScreen,

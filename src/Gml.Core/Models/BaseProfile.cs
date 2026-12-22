@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using Gml.Core.Helpers.Game;
 using Gml.Models.Converters;
 using Gml.Models.Enums;
 using Gml.Models.Mods;
@@ -21,6 +22,7 @@ namespace Gml.Models;
 public abstract class BaseProfile : IGameProfile
 {
     private bool _isDisposed;
+    private string? _loaderVersion;
 
     public BaseProfile()
     {
@@ -55,6 +57,16 @@ public abstract class BaseProfile : IGameProfile
     public bool IsEnabled { get; set; }
     public string GameVersion { get; set; }
     public string? LaunchVersion { get; set; }
+
+    // Profiles saved before this field existed only have the installed version id.
+    public string? LoaderVersion
+    {
+        get => _loaderVersion ?? LoaderVersionName.FromInstalled(Loader, GameVersion, LaunchVersion);
+        set => _loaderVersion = string.IsNullOrEmpty(value) ? null : value;
+    }
+
+    public string? JavaName { get; set; }
+    public string? LaunchJavaName { get; set; }
     public GameLoader Loader { get; set; }
     public string ClientPath { get; set; }
     public string? IconBase64 { get; set; }

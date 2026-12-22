@@ -60,6 +60,18 @@ public interface IProfileProcedures
     Task<IFileInfo[]> GetModsAsync(IGameProfile baseProfile);
     Task<IFileInfo[]> GetOptionalsModsAsync(IGameProfile baseProfile);
     Task<IReadOnlyCollection<string>> GetAllowVersions(GameLoader result, string? minecraftVersion);
+
+    /// <summary>
+    ///     Chooses what the profile runs on. Applies on the next download, so players keep the installed
+    ///     client until then.
+    /// </summary>
+    /// <param name="loaderVersion">Loader version from <see cref="GetAllowVersions" />; null keeps the current one.</param>
+    /// <param name="javaName">Java name; empty selects the game's default, null keeps the current one.</param>
+    Task ChangeRuntime(IGameProfile profile, string? loaderVersion, string? javaName);
+
+    /// <summary>Java builds profiles can run on: Mojang's and the ones added on the server.</summary>
+    Task<IReadOnlyCollection<IJavaRuntime>> GetJavaRuntimes();
+
     Task ChangeBootstrapProgram(IGameProfile testGameProfile, IBootstrapProgram version);
     Task AddFolderToWhiteList(IGameProfile profile, IFolderInfo folder);
     Task RemoveFolderFromWhiteList(IGameProfile profile, IFolderInfo folder);

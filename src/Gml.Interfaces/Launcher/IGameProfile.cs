@@ -49,9 +49,26 @@ public interface IGameProfile : IDisposable
     string GameVersion { get; set; }
 
     /// <summary>
-    ///     Version of the game at launch.
+    ///     Installed version id the game is launched with, for example "fabric-loader-0.16.5-1.21.1".
     /// </summary>
     string? LaunchVersion { get; set; }
+
+    /// <summary>
+    ///     Chosen loader version, for example "0.16.5". Becomes <see cref="LaunchVersion" /> after the
+    ///     next download. Null for profiles without a loader.
+    /// </summary>
+    string? LoaderVersion { get; set; }
+
+    /// <summary>
+    ///     Chosen Java name. Becomes <see cref="LaunchJavaName" /> after the next download. Null means the
+    ///     game's default Java.
+    /// </summary>
+    string? JavaName { get; set; }
+
+    /// <summary>
+    ///     Name of the installed Java the game is launched with. Null means the game's default Java.
+    /// </summary>
+    string? LaunchJavaName { get; set; }
 
     /// <summary>
     ///     Game loader associated with the profile.

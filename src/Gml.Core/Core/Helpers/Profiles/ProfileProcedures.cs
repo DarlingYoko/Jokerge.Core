@@ -47,7 +47,6 @@ public partial class ProfileProcedures : IProfileProcedures
         "https://github.com/Gml-Launcher/Gml.Authlib.Injector/releases/download/authlib-injector-1.2.5-alpha-1/authlib-injector-1.2.5-alpha-1.jar";
 
     private readonly IBugTrackerProcedures _bugTracker;
-    private readonly ConcurrentDictionary<string, IEnumerable<string>> _fabricVersions = new();
     private readonly ConcurrentDictionary<string, string> _fileHashCache = new();
     private readonly ConcurrentDictionary<string, IEnumerable<ForgeVersion>>? _forgeVersions = new();
     private readonly GmlManager _gmlManager;
@@ -60,7 +59,6 @@ public partial class ProfileProcedures : IProfileProcedures
     private readonly ISubject<int> _profilesChanged = new Subject<int>();
     private readonly SemaphoreSlim _restoreLock = new(1, 1);
     private volatile bool _profilesRestored;
-    private readonly ConcurrentDictionary<string, IEnumerable<string>> _quiltVersions = new();
     private readonly IStorageService _storageService;
     private List<IGameProfile> _gameProfiles = new();
     private IReadOnlyList<LiteLoaderVersion>? _liteLoaderVersions;
@@ -123,6 +121,7 @@ public partial class ProfileProcedures : IProfileProcedures
             IsEnabled = true,
             CreateDate = DateTimeOffset.Now,
             LaunchVersion = loaderVersion,
+            LoaderVersion = loaderVersion,
             Description = description,
             IconBase64 = icon
         };
@@ -275,10 +274,21 @@ public partial class ProfileProcedures : IProfileProcedures
 
     public async Task DownloadProfileAsync(IGameProfile baseProfile, IBootstrapProgram? version = default)
     {
-        if (baseProfile is GameProfile gameProfile && await gameProfile.ValidateProfile())
-            gameProfile.LaunchVersion =
-                await gameProfile.GameLoader.DownloadGame(baseProfile.GameVersion, baseProfile.LaunchVersion,
-                    gameProfile.Loader, version);
+        if (baseProfile is not GameProfile gameProfile || !await gameProfile.ValidateProfile()) return;
+
+        var loaderVersion = gameProfile.LoaderVersion;
+        version ??= await FindJavaRuntime(gameProfile.JavaName);
+        var installedVersion = await gameProfile.GameLoader.DownloadGame(gameProfile.GameVersion, loaderVersion,
+            gameProfile.Loader, version);
+
+        // Nothing was installed on any platform: keep the version players already have.
+        if (string.IsNullOrEmpty(installedVersion))
+            throw new InvalidOperationException(
+                $"Не удалось установить клиент {gameProfile.GameVersion} {loaderVersion}".TrimEnd());
+
+        gameProfile.LaunchVersion = installedVersion;
+        gameProfile.LoaderVersion = loaderVersion;
+        gameProfile.LaunchJavaName = version?.Name;
     }
 
 
@@ -875,19 +885,14 @@ public partial class ProfileProcedures : IProfileProcedures
 
                     var fabricVersions = fabricLoaders
                         .Where(c => !string.IsNullOrEmpty(c.Version))
-                        .OrderBy(c => c.Stable)
+                        .OrderByDescending(c => c.Stable)
                         .Select(c => c.Version!)
-                        .ToList()
-                        .AsReadOnly();
+                        .ToList();
 
-                    if (!_quiltVersions.Any(c => c.Key == minecraftVersion))
-                        _quiltVersions[minecraftVersion] = fabricVersions;
-
-                    if (_quiltVersions[minecraftVersion] is null || !_quiltVersions[minecraftVersion].Any())
+                    if (fabricVersions.Count == 0)
                         throw new ArgumentOutOfRangeException(nameof(gameLoader), gameLoader, null);
 
-                    return [.._quiltVersions[minecraftVersion]];
-
+                    return fabricVersions;
 
                 case GameLoader.LiteLoader:
                     var liteLoaderVersionLoader = new LiteLoaderInstaller(_launcherInfo.Settings.HttpClient);
@@ -926,18 +931,14 @@ public partial class ProfileProcedures : IProfileProcedures
 
                     var versions = loaders
                         .Where(c => !string.IsNullOrEmpty(c.Version))
-                        .OrderBy(c => c.Stable)
+                        .OrderByDescending(c => c.Stable)
                         .Select(c => c.Version!)
-                        .ToList()
-                        .AsReadOnly();
+                        .ToList();
 
-                    if (!_fabricVersions.Any(c => c.Key == minecraftVersion))
-                        _fabricVersions[minecraftVersion] = versions;
-
-                    if (_fabricVersions[minecraftVersion] is null || !_fabricVersions[minecraftVersion].Any())
+                    if (versions.Count == 0)
                         throw new ArgumentOutOfRangeException(nameof(gameLoader), gameLoader, null);
 
-                    return [.._fabricVersions[minecraftVersion]];
+                    return versions;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(gameLoader), gameLoader, null);
             }
@@ -955,6 +956,8 @@ public partial class ProfileProcedures : IProfileProcedures
 
     public Task ChangeBootstrapProgram(IGameProfile testGameProfile, IBootstrapProgram version)
     {
+        testGameProfile.JavaName = version.Name;
+
         return DownloadProfileAsync(testGameProfile, version);
     }
 
