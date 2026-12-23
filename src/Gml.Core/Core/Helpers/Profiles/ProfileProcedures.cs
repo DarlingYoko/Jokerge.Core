@@ -127,17 +127,10 @@ public partial class ProfileProcedures : IProfileProcedures
         };
         await AddProfile(profile);
 
-        await AddFileToWhiteList(profile, [
-            new LocalFileInfo(Path.Combine(profile.ReleativePath, "options.txt"))
-        ]);
+        var whiteList = StandardWhiteList.GetMissing(profile);
 
-        await AddFolderToWhiteList(profile, [
-            new LocalFolderInfo(Path.Combine(profile.ReleativePath, "saves")),
-            new LocalFolderInfo(Path.Combine(profile.ReleativePath, "logs")),
-            new LocalFolderInfo(Path.Combine(profile.ReleativePath, "resourcepacks")),
-            new LocalFolderInfo(Path.Combine(profile.ReleativePath, "crash-reports")),
-            new LocalFolderInfo(Path.Combine(profile.ReleativePath, "config"))
-        ]);
+        await AddFileToWhiteList(profile, whiteList.Files.Select(file => new LocalFileInfo(file)));
+        await AddFolderToWhiteList(profile, whiteList.Folders.Select(folder => new LocalFolderInfo(folder)));
 
         return profile;
     }
